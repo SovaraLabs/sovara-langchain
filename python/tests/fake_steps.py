@@ -1,6 +1,7 @@
 """Fake step preparation, so instrumentation can be tested without a Sovara server."""
 
 import threading
+import uuid
 from contextlib import contextmanager
 from typing import Any
 
@@ -13,9 +14,11 @@ class FakeStep:
 
     def __init__(self, call: Any, *, lessons: bool):
         self.call = call
+        self.id = str(uuid.uuid4())
         self.recorded = True
         self.lessons = lessons
         self.prepared_request = None
+        self.lesson_context = None
         self.reports: list[tuple[str, Any, dict[str, Any]]] = []
         self.report_thread: int | None = None
 
@@ -75,7 +78,7 @@ def fake_steps(monkeypatch) -> list[FakeStep]:
 
 @contextmanager
 def recording_context(trace_id: str = "trace-1", *, turn_id: str | None = None):
-    """Bind a recording to the current context without contacting a server."""
+    """Bind a recording, and a turn with ``turn_id``, without contacting a server."""
     credentials = _recording.TraceWriteCredentials(
         trace_id=trace_id,
         recording_id=turn_id or trace_id,
@@ -85,6 +88,8 @@ def recording_context(trace_id: str = "trace-1", *, turn_id: str | None = None):
         owner=object(),
         credentials=credentials,
         lesson_scope_paths=None,
+        turn_id=turn_id,
+        turn_end=None if turn_id is None else context_manager.TurnEnd(scoped=True),
     )
     with context_manager.bind_recording_context(recording):
         yield recording

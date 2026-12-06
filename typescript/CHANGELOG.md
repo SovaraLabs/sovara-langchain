@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Inside `client.turn()`, `sovaraMiddleware` records the agent's final answer (the text of
+  its last model reply that calls no tool) as the turn's output, linked to that model step.
+  Runs without a turn are recorded as before. Requires `@sovara/sdk` 0.13.
 - First release, moved out of `@sovara/sdk` (`@sovara/sdk/langchain`): `sovaraMiddleware` for
   `createAgent` and `wrapChatModel` (`@sovara/langchain/chat-model`) for other chat-model use.
 - Model and tool steps record the LangGraph nodes they ran in (`langgraph_nodes`, for example

@@ -108,6 +108,78 @@ def test_agent_records_model_and_tool_steps_with_temporary_lessons(server):
     assert SUPPRESSED_IN_LOOKUP[-1] is False
     assert json_of(tool_step.outcome_json)["output"] == "policy for ci"
     assert {llm.step_uuid, answer.step_uuid} <= applied_lessons(app, trace_id)
+    # The final answer is the turn's output, linked to the model step that produced it.
+    (turn,) = app.recording(trace_id)["turns"]
+    assert turn["turn_input"] == QUESTION
+    assert turn["turn_output"] == "Rerun the job."
+    assert turn["turn_output_step_uuid"] == answer.step_uuid
+    assert turn["ended_at"] is not None
+
+
+def test_async_turns_record_the_final_answer_and_runs_without_a_turn_record_none(server):
+    app, client = server
+    inner = create_agent(
+        ScriptedModel(replies=[AIMessage(content="inner answer")]),
+        [],
+        middleware=[SovaraMiddleware()],
+    )
+
+    @tool
+    async def ask(topic: str) -> str:
+        """Ask another agent about a topic."""
+        result = await inner.ainvoke({"messages": [HumanMessage(topic)]})
+        return str(result["messages"][-1].content)
+
+    answering = ScriptedModel(
+        replies=[
+            AIMessage(content="Let me ask.", tool_calls=_calling("ask").tool_calls),
+            AIMessage(content="Rerun the job."),
+            AIMessage(content="No turn here."),
+        ]
+    )
+    agent = create_agent(answering, [ask], middleware=[SovaraMiddleware()])
+    failing = create_agent(
+        ScriptedModel(error="provider down"), [], middleware=[SovaraMiddleware()]
+    )
+
+    async def run():
+        async with async_server_client(app) as http:
+            async_client = SovaraClient(
+                project_name=client.project_name,
+                base_url=app.url,
+                agent_token=AGENT_TOKEN,
+                async_http_client=http,
+            )
+            async with async_client.trace("turns", capture_logs=False) as trace_id:
+                async with async_client.turn(turn_input="first"):
+                    await agent.ainvoke({"messages": [HumanMessage(QUESTION)]})
+                with pytest.raises(RuntimeError, match="provider down"):
+                    async with async_client.turn(turn_input="second"):
+                        await failing.ainvoke({"messages": [HumanMessage(QUESTION)]})
+                result = await agent.ainvoke({"messages": [HumanMessage(QUESTION)]})
+                assert result["messages"][-1].content == "No turn here."
+            await async_client.aclose()
+        return trace_id
+
+    trace_id = asyncio.run(run())
+    steps = recorded_steps(app, trace_id)
+    assert [(s.step_type, s.status) for s in steps] == [
+        ("llm_call", "success"),
+        ("tool_call", "success"),
+        ("llm_call", "success"),
+        ("llm_call", "success"),
+        ("llm_call", "error"),
+        ("llm_call", "success"),
+    ]
+    answer = steps[3]
+    first, second = app.recording(trace_id)["turns"]
+    # The agent's final reply wins over text beside a tool call and a nested agent's answer.
+    assert (first["turn_input"], first["turn_output"]) == ("first", "Rerun the job.")
+    assert first["turn_output_step_uuid"] == answer.step_uuid
+    # A turn without an answer still ends, with no output.
+    assert (second["turn_input"], second["turn_output"]) == ("second", None)
+    assert second["turn_output_step_uuid"] is None
+    assert first["ended_at"] is not None and second["ended_at"] is not None
 
 
 def _chunk(delta: dict, finish_reason: str | None = None) -> bytes:
@@ -151,7 +223,7 @@ def _openai(bodies: list[dict], model: str = "gpt-5.4") -> ChatOpenAI:
         )
 
     http = httpx.Client(transport=httpx.MockTransport(provider))
-    patch_httpx_send(http, httpx.Client)
+    patch_httpx_send(http)
     return ChatOpenAI(
         model=model,
         api_key=SecretStr("test-key"),

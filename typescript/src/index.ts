@@ -2,13 +2,15 @@ import { AIMessage, ToolMessage, type BaseMessage } from "@langchain/core/messag
 import { createMiddleware, ToolInvocationError } from "langchain";
 import type { Execution, LlmCall, Output, ToolCall } from "@sovara/sdk";
 import { begin, jsonValue, report } from "@sovara/sdk/integration";
-import type { Step } from "@sovara/sdk";
+import { setTurnOutput, type Step } from "@sovara/sdk";
+import { warnOnce } from "./log.js";
 import { ownToolCall, toolOutcome } from "./tools.js";
 export { instrumentTools } from "./tools.js";
 import {
   bubblesUp,
   callId,
   conversation,
+  errorName,
   llmCall as describeCall,
   raised,
   safeOutput,
@@ -25,11 +27,13 @@ import {
  *
  * ```ts
  * const agent = createAgent({ model, tools, middleware: [...otherMiddleware, sovaraMiddleware()] });
- * await client.trace("support", () => client.turn(question, () => agent.invoke({ messages })));
+ * await client.trace("support", () => client.turn({ turnInput: question }, () => agent.invoke({ messages })));
  * ```
  *
- * Outside a recording the middleware passes calls through. Lessons go into one temporary
- * user message on the model request only; the agent's messages are never changed.
+ * Inside a turn, the agent's final answer (the text of the last model reply that calls no tool)
+ * becomes the turn's output, linked to the model step that produced it. Outside a recording the
+ * middleware passes calls through. Lessons go into one temporary user message on the model
+ * request only; the agent's messages are never changed.
  */
 
 interface ModelRequestLike {
@@ -71,6 +75,21 @@ function modelOutput(response: unknown): Output {
   return safeOutput(responseMessage(response));
 }
 
+/**
+ * Make a reply that calls no tool the bound turn's output; a later answer replaces it. Outside a
+ * turn setTurnOutput() records nothing, so runs without a turn are unchanged.
+ */
+function setAnswer(response: unknown, step: Step): void {
+  try {
+    const reply = responseMessage(response);
+    if (!reply || reply.tool_calls?.length) return;
+    const text = reply.text;
+    if (text.trim()) setTurnOutput(text, { step });
+  } catch (error) {
+    warnOnce("langchain-turn-output", `[sovara] Could not record the agent's answer. error_type=${errorName(error)}`);
+  }
+}
+
 function toolCall(request: ToolCallRequestLike): ToolCall {
   return {
     kind: "tool",
@@ -109,6 +128,7 @@ export function sovaraMiddleware() {
         throw error;
       }
       await report(step, "finish", [modelOutput(response), { execution: prepared.execution }]);
+      setAnswer(response, step);
       return response;
     },
     wrapToolCall: async (request, handler) => {
