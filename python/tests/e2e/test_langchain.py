@@ -8,6 +8,7 @@ import httpx
 import pytest
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.structured_output import ToolStrategy
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import ToolException, tool
@@ -384,6 +385,22 @@ class Verdict(BaseModel):
 
 def _verdict(args: dict) -> AIMessage:
     return AIMessage(content="", tool_calls=[{"name": "Verdict", "args": args, "id": "call-1"}])
+
+
+def test_structured_response_is_the_turn_output(server):
+    app, client = server
+    model = ScriptedModel(replies=[_verdict({"cause": "flaky"})])
+    agent = create_agent(
+        model, [], middleware=[SovaraMiddleware()], response_format=ToolStrategy(Verdict)
+    )
+    with client.trace("structured", capture_logs=False) as trace_id:
+        with client.turn(turn_input=QUESTION):
+            result = agent.invoke({"messages": [HumanMessage(QUESTION)]})
+    assert result["structured_response"] == Verdict(cause="flaky")
+    (step,) = recorded_steps(app, trace_id)
+    (turn,) = app.recording(trace_id)["turns"]
+    assert json.loads(turn["turn_output"]) == {"cause": "flaky"}
+    assert turn["turn_output_step_uuid"] == step.step_uuid
 
 
 def test_structured_output_keeps_native_parsing_and_records_the_model_call(server):

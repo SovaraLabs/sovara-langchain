@@ -2,7 +2,7 @@ import { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import type { ChatResult } from "@langchain/core/outputs";
 import { DynamicTool, tool, type StructuredTool } from "@langchain/core/tools";
-import { createAgent, createMiddleware } from "langchain";
+import { createAgent, createMiddleware, toolStrategy } from "langchain";
 import { SovaraClient } from "@sovara/sdk";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -164,6 +164,32 @@ describe("LangChain createAgent middleware", () => {
       { turn_output: "Rerun the job.", step_uuid: llm[1]!.step_uuid },
       { turn_output: null, step_uuid: null },
     ]);
+  });
+
+  it("sets the turn's output to the agent's structured response", async () => {
+    const server = fakeExecServer({ features: { turn_end: true } });
+    const client = new SovaraClient({ projectName: "Project", url: server.url, fetch: server.fetch });
+    const verdict = z.object({ fix: z.string() }).meta({ title: "Verdict" });
+    const replies = [
+      calling("lookup"),
+      new AIMessage({ content: "", tool_calls: [{ name: "Verdict", args: { fix: "Rerun the job." }, id: "call-2" }] }),
+    ];
+    const agent = createAgent({
+      model: new ScriptedModel(replies),
+      tools: [lookup],
+      middleware: [sovaraMiddleware()],
+      responseFormat: toolStrategy(verdict),
+    });
+
+    const result = await client.trace("trace", () => client.turn({ turnInput: "first" }, () => agent.invoke(ask)), {
+      captureLogs: false,
+    });
+
+    expect(result.structuredResponse).toEqual({ fix: "Rerun the job." });
+    const { prepares } = stepsOf(server.requests);
+    const llm = prepares.filter((body) => (body.call as { value: { kind: string } }).value.kind === "llm");
+    const ends = server.requests.filter((r) => /\/turns\/[^/]+\/end$/.test(r.path)).map((r) => r.body);
+    expect(ends).toEqual([{ turn_output: '{"fix":"Rerun the job."}', step_uuid: llm.at(-1)!.step_uuid }]);
   });
 
   it("keeps the agent's tool error handling and records the failure", async () => {

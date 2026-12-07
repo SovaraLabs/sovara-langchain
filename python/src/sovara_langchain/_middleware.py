@@ -8,14 +8,15 @@ attempt of a middleware retry as its own step::
     with client.trace("support"), client.turn(turn_input=question):
         agent.invoke({"messages": [{"role": "user", "content": question}]})
 
-Inside a turn, the agent's final answer (the text of the last model reply that calls no tool)
-becomes the turn's output, linked to the model step that produced it. Outside a recording the
+Inside a turn, the agent's final answer (the text of the last model reply that calls no tool,
+or its structured response) becomes the turn's output, linked to the model step that produced it. Outside a recording the
 middleware passes calls through. Lessons go into one temporary user message on the model
 request only; the agent's messages are never changed.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -62,17 +63,33 @@ def _model_output(response: Any) -> Any:
     return convert.safe_output(_reply(response))
 
 
+def _answer(response: Any) -> str | None:
+    """Return the agent's answer in a model response, or None for a reply that continues."""
+    reply = _reply(response)
+    if reply is None:
+        return None
+    if not reply.tool_calls:
+        return str(reply.text)
+    # With a ToolStrategy response_format the agent ends on a call to its structured-output tool,
+    # answered by a ToolMessage in the same response: that call's arguments are the answer.
+    response = getattr(response, "model_response", response)
+    if getattr(response, "structured_response", None) is None:
+        return None
+    answered = {
+        m.tool_call_id for m in getattr(response, "result", ()) if isinstance(m, ToolMessage)
+    }
+    args = next((c["args"] for c in reply.tool_calls if c.get("id") in answered), None)
+    return None if args is None else json.dumps(args, ensure_ascii=False)
+
+
 def _set_answer(response: Any, step: Step) -> None:
-    """Make a reply that calls no tool the bound turn's output; a later answer replaces it.
+    """Make the agent's answer the bound turn's output; a later answer replaces it.
 
     Outside a turn ``set_turn_output`` records nothing, so runs without a turn are unchanged.
     """
     try:
-        reply = _reply(response)
-        if reply is None or reply.tool_calls:
-            return
-        text = str(reply.text)
-        if text.strip():
+        text = _answer(response)
+        if text and text.strip():
             set_turn_output(text, step=step.id)
     except Exception as exc:
         warn_once(

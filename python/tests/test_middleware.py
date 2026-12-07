@@ -3,9 +3,11 @@
 import asyncio
 
 from langchain.agents import create_agent
+from langchain.agents.structured_output import ToolStrategy
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
+from pydantic import BaseModel
 
 from sovara.runner import context_manager
 from sovara_langchain import SovaraMiddleware
@@ -73,3 +75,27 @@ def test_runs_without_a_turn_are_recorded_without_an_output(monkeypatch):
     assert result["messages"][-1].content == "Rerun the job."
     assert recording.turn_end is None
     assert [step.ending for step in steps] == ["finish"]
+
+
+class Verdict(BaseModel):
+    """The fix for a failing job."""
+
+    fix: str
+
+
+def test_structured_response_becomes_the_turn_output(monkeypatch):
+    steps = fake_steps(monkeypatch)
+    call = {"name": "Verdict", "args": {"fix": "Rerun the job."}, "id": "call-2"}
+    model = ToolModel(messages=iter([_calling(), AIMessage(content="", tool_calls=[call])]))
+    agent = create_agent(
+        model, [lookup], middleware=[SovaraMiddleware()], response_format=ToolStrategy(Verdict)
+    )
+    with recording_context(turn_id="turn-1"):
+        result = agent.invoke({"messages": [HumanMessage("Why does CI fail?")]})
+        turn_end = _turn_end()
+    assert result["structured_response"] == Verdict(fix="Rerun the job.")
+    llm_steps = [step for step in steps if step.lessons]
+    assert (turn_end.turn_output, turn_end.step_uuid) == (
+        '{"fix": "Rerun the job."}',
+        llm_steps[-1].id,
+    )
