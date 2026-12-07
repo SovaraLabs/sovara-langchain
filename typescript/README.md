@@ -29,6 +29,13 @@ instrumentTools();
 const wrapped = wrapChatModel(new ChatOpenAI({ model: "gpt-5.4" })).bindTools(tools);
 ```
 
+Inside a turn, the middleware records the agent's final answer as the turn's
+output:
+
+```ts
+await client.trace("support", () => client.turn({ turnInput: question }, () => agent.invoke({ messages })));
+```
+
 Use either the middleware or the wrapper for a model, and keep the middleware
 last. Calls outside a Sovara trace are not recorded; agents continue running if
 Sovara is unavailable. Recorded model conversations do not support **Rerun**.
@@ -38,7 +45,7 @@ and see the [integration guide](https://docs.sovara-labs.com/integrations/langch
 for supported usage. Runnable examples are in
 [examples](https://github.com/SovaraLabs/sovara-langchain/tree/main/examples).
 
-Requires Node.js 24.22.1+ and `@langchain/core` 1.2+ (`langchain` 1.5+ for the middleware).
+Requires Node.js 24.22.1+, `@sovara/sdk` 0.13+ and `@langchain/core` 1.2+ (`langchain` 1.5+ for the middleware).
 
 ## License
 

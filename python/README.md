@@ -31,6 +31,14 @@ sovara_langchain.instrument_tools()
 model = wrap_chat_model(ChatOpenAI(model="gpt-5.4")).bind_tools(tools)
 ```
 
+Inside a turn, the middleware records the agent's final answer as the turn's
+output:
+
+```python
+with client.trace("support"), client.turn(turn_input=question):
+    agent.invoke({"messages": [{"role": "user", "content": question}]})
+```
+
 Use either the middleware or the wrapper for a model, and keep the middleware
 last. Calls outside a Sovara trace are not recorded; agents continue running if
 Sovara is unavailable. Recorded model conversations do not support **Rerun**.
@@ -40,7 +48,7 @@ and see the [integration guide](https://docs.sovara-labs.com/integrations/langch
 for supported usage. Runnable examples are in
 [examples](https://github.com/SovaraLabs/sovara-langchain/tree/main/examples).
 
-Requires `langchain-core` 1.x (`langchain` 1.1+ for the middleware).
+Requires `sovara` 0.13+ and `langchain-core` 1.x (`langchain` 1.1+ for the middleware).
 
 ## License
 

@@ -8,12 +8,15 @@ attempt of a middleware retry as its own step::
     with client.trace("support"), client.turn(turn_input=question):
         agent.invoke({"messages": [{"role": "user", "content": question}]})
 
-Outside a recording the middleware passes calls through. Lessons go into one temporary
-user message on the model request only; the agent's messages are never changed.
+Inside a turn, the agent's final answer (the text of the last model reply that calls no tool,
+or its structured response) becomes the turn's output, linked to the model step that produced it. Outside a recording the
+middleware passes calls through. Lessons go into one temporary user message on the model
+request only; the agent's messages are never changed.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -21,10 +24,11 @@ from langchain.agents.middleware import AgentMiddleware, ModelRequest
 from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.types import Command
 
-from sovara import Execution, LlmCall, Step, ToolCall
+from sovara import Execution, LlmCall, Step, ToolCall, set_turn_output
 from sovara import integration as instrumentation
 from sovara.integration import Ending, json_value
 from sovara_langchain import _messages as convert
+from sovara_langchain._log import warn_once
 from sovara_langchain._tool_patch import own_tool_call, tool_outcome
 
 __all__ = ["SovaraMiddleware"]
@@ -46,13 +50,52 @@ def _with_lessons(request: ModelRequest, step: Step) -> tuple[ModelRequest, Exec
     return request.override(messages=messages), execution
 
 
-def _model_output(response: Any) -> Any:
+def _reply(response: Any) -> AIMessage | None:
     # Newer langchain versions may wrap it in an ExtendedModelResponse.
     response = getattr(response, "model_response", response)
-    if not isinstance(response, AIMessage):
-        result = getattr(response, "result", ())
-        response = next((m for m in result if isinstance(m, AIMessage)), None)
-    return convert.safe_output(response)
+    if isinstance(response, AIMessage):
+        return response
+    result = getattr(response, "result", ())
+    return next((m for m in result if isinstance(m, AIMessage)), None)
+
+
+def _model_output(response: Any) -> Any:
+    return convert.safe_output(_reply(response))
+
+
+def _answer(response: Any) -> str | None:
+    """Return the agent's answer in a model response, or None for a reply that continues."""
+    reply = _reply(response)
+    if reply is None:
+        return None
+    if not reply.tool_calls:
+        return str(reply.text)
+    # With a ToolStrategy response_format the agent ends on a call to its structured-output tool,
+    # answered by a ToolMessage in the same response: that call's arguments are the answer.
+    response = getattr(response, "model_response", response)
+    if getattr(response, "structured_response", None) is None:
+        return None
+    answered = {
+        m.tool_call_id for m in getattr(response, "result", ()) if isinstance(m, ToolMessage)
+    }
+    args = next((c["args"] for c in reply.tool_calls if c.get("id") in answered), None)
+    return None if args is None else json.dumps(args, ensure_ascii=False)
+
+
+def _set_answer(response: Any, step: Step) -> None:
+    """Make the agent's answer the bound turn's output; a later answer replaces it.
+
+    Outside a turn ``set_turn_output`` records nothing, so runs without a turn are unchanged.
+    """
+    try:
+        text = _answer(response)
+        if text and text.strip():
+            set_turn_output(text, step=step.id)
+    except Exception as exc:
+        warn_once(
+            "langchain-turn-output",
+            f"Sovara could not record the agent's answer. error_type={type(exc).__name__}",
+        )
 
 
 def _tool_call(request: Any) -> ToolCall:
@@ -90,6 +133,7 @@ class SovaraMiddleware(AgentMiddleware):
             instrumentation.report_raised(step, exc, classify=convert.raised, execution=execution)
             raise
         instrumentation.report(step, "finish", _model_output(response), execution=execution)
+        _set_answer(response, step)
         return response
 
     async def awrap_model_call(
@@ -110,6 +154,7 @@ class SovaraMiddleware(AgentMiddleware):
             )
             raise
         await instrumentation.areport(step, "finish", _model_output(response), execution=execution)
+        _set_answer(response, step)
         return response
 
     def wrap_tool_call(self, request: Any, handler: Callable[[Any], Any]) -> Any:

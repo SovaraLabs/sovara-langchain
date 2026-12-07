@@ -75,6 +75,7 @@ export function fakeExecServer(options: FakeExecServerOptions = {}) {
     }
     if (rest === "/subtraces") return json(open());
     if (rest === "/turns") return json({ recording_id: recording.recordingId, turn_id: `turn-${++counter}` });
+    if (/^\/turns\/[^/]+\/end$/.test(rest)) return json({ ok: true });
     if (rest === "/log") return json({ ok: true });
     if (rest === "/steps") {
       return json({

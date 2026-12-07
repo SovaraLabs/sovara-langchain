@@ -2,13 +2,15 @@ import { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from "@langchain/core/messages";
 import type { ChatResult } from "@langchain/core/outputs";
 import { DynamicTool, tool, type StructuredTool } from "@langchain/core/tools";
-import { createAgent, createMiddleware } from "langchain";
+import { createAgent, createMiddleware, toolStrategy } from "langchain";
+import { SovaraClient } from "@sovara/sdk";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { instrumentTools, sovaraMiddleware } from "../src/index.js";
 import { wrapChatModel } from "../src/chatModel.js";
 import { conversation, message } from "../src/messages.js";
-import { inline, traced } from "./support/traced.js";
+import { fakeExecServer } from "./support/fakeExecServer.js";
+import { inline, stepsOf, traced } from "./support/traced.js";
 
 const LESSONS = { retrieval_id: "retrieval-1", text: "<lessons>Prefer small diffs.</lessons>" };
 const QUESTION = "Why does CI fail?";
@@ -129,6 +131,65 @@ describe("LangChain createAgent middleware", () => {
       cache_write_tokens: null,
     });
     expect(inline(finalizes[1]!, "outcome")).toEqual({ status: "success", output: "policy for ci" });
+  });
+
+  it("sets each turn's output to the agent's final answer and its model step", async () => {
+    const server = fakeExecServer({ features: { turn_end: true } });
+    const client = new SovaraClient({ projectName: "Project", url: server.url, fetch: server.fetch });
+    const replies = [
+      new AIMessage({ content: "Let me look.", tool_calls: calling("lookup").tool_calls }),
+      new AIMessage("Rerun the job."),
+      new AIMessage("No turn here."),
+    ];
+    const agent = createAgent({ model: new ScriptedModel(replies), tools: [lookup], middleware: [sovaraMiddleware()] });
+    const failing = createAgent({ model: new ScriptedModel([], "provider down"), middleware: [sovaraMiddleware()] });
+
+    await client.trace(
+      "trace",
+      async () => {
+        await client.turn({ turnInput: "first" }, () => agent.invoke(ask));
+        await expect(client.turn({ turnInput: "second" }, () => failing.invoke(ask))).rejects.toThrow("provider down");
+        // Without a turn the run is recorded as before.
+        expect((await agent.invoke(ask)).messages.at(-1)?.content).toBe("No turn here.");
+      },
+      { captureLogs: false },
+    );
+
+    const { prepares } = stepsOf(server.requests);
+    const llm = prepares.filter((body) => (body.call as { value: { kind: string } }).value.kind === "llm");
+    expect(llm).toHaveLength(4);
+    const ends = server.requests.filter((r) => /\/turns\/[^/]+\/end$/.test(r.path)).map((r) => r.body);
+    // The final reply wins over text beside a tool call; a failed turn ends without an answer.
+    expect(ends).toEqual([
+      { turn_output: "Rerun the job.", step_uuid: llm[1]!.step_uuid },
+      { turn_output: null, step_uuid: null },
+    ]);
+  });
+
+  it("sets the turn's output to the agent's structured response", async () => {
+    const server = fakeExecServer({ features: { turn_end: true } });
+    const client = new SovaraClient({ projectName: "Project", url: server.url, fetch: server.fetch });
+    const verdict = z.object({ fix: z.string() }).meta({ title: "Verdict" });
+    const replies = [
+      calling("lookup"),
+      new AIMessage({ content: "", tool_calls: [{ name: "Verdict", args: { fix: "Rerun the job." }, id: "call-2" }] }),
+    ];
+    const agent = createAgent({
+      model: new ScriptedModel(replies),
+      tools: [lookup],
+      middleware: [sovaraMiddleware()],
+      responseFormat: toolStrategy(verdict),
+    });
+
+    const result = await client.trace("trace", () => client.turn({ turnInput: "first" }, () => agent.invoke(ask)), {
+      captureLogs: false,
+    });
+
+    expect(result.structuredResponse).toEqual({ fix: "Rerun the job." });
+    const { prepares } = stepsOf(server.requests);
+    const llm = prepares.filter((body) => (body.call as { value: { kind: string } }).value.kind === "llm");
+    const ends = server.requests.filter((r) => /\/turns\/[^/]+\/end$/.test(r.path)).map((r) => r.body);
+    expect(ends).toEqual([{ turn_output: '{"fix":"Rerun the job."}', step_uuid: llm.at(-1)!.step_uuid }]);
   });
 
   it("keeps the agent's tool error handling and records the failure", async () => {
