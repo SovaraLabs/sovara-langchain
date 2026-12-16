@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- `SovaraCallbackHandler` records a turn's output when every model call runs in a subtrace,
+  as in a workflow whose agents are subtraces: the run's final reply (from its output, such
+  as a graph state's last message), linked to the subtrace step that gave it, or else the last
+  subtrace reply. Before, such turns had no output.
+- Finished runs are sent by up to `sender_threads` threads (default 4) sharing the HTTP
+  client, instead of one. Runs of one trace are still sent one at a time, in the order they
+  ended; `flush()`, `dropped_runs` and `failed_runs` count runs as before.
+- A run's model calls share the converted messages and tool specs they have in common, so a
+  run in progress holds each message and tool schema once instead of once per call. New
+  `max_bytes_per_run` (default 16 MiB) drops calls that start once a run holds that much.
+
 ## 0.3.0
 
 - `SovaraCallbackHandler` records LangChain and LangGraph runs from callback events alone. It

@@ -70,7 +70,11 @@ handler.flush()  # before the process exits
 ```
 
 Set `"sovara_subtrace": "<name>"` in the metadata of a nested run, such as a
-delegated agent, to record it as a subtrace. Don't combine the handler with the
+delegated agent, to record it as a subtrace. The turn's output is the run's last
+top-level model reply; when every model call runs in a subtrace, as in a workflow
+of agents, it is the run's final reply. A few threads send finished runs (set
+`sender_threads=`), each trace's turns in order; `max_bytes_per_run=` bounds the
+memory a run in progress holds. Don't combine the handler with the
 middleware, the wrapper or `instrument_tools()`. Calls outside a Sovara trace are not recorded; agents continue running if
 Sovara is unavailable. Recorded model conversations do not support **Rerun**.
 
