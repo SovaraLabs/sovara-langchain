@@ -37,6 +37,15 @@ def test_messages_convert_through_standard_content_blocks():
         TextBlock(text="Calling lookup."),
         ToolCallBlock(name="lookup", arguments={"topic": "ci"}, call_id=None),
     )
+    # Streaming merges a reply that thought into bare strings beside the thinking block.
+    streamed = AIMessage(
+        content=["", {"type": "thinking", "thinking": "", "index": 0}, "Rerun the job."],
+        response_metadata={"model_provider": "anthropic"},
+    )
+    assert convert.message(streamed).content == (
+        ReasoningBlock(text=""),
+        TextBlock(text="Rerun the job."),
+    )
     image = HumanMessage(
         content=[
             {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
