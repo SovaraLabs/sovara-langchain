@@ -42,14 +42,18 @@ except ImportError:  # LangGraph is optional for the chat-model wrapper.
 METADATA = {"framework": "langchain"}
 
 
-def graph_location() -> dict[str, Any]:
-    """Return where in a LangGraph graph the current call runs, or nothing outside one.
+def graph_location(metadata: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return where in a LangGraph graph a call runs, or nothing outside one.
 
     ``langgraph_nodes`` lists the node names from the outermost graph in, so a supervisor's
     sub-assistant shows as ``["sql_assistant", "agent"]``. ``langgraph_namespace`` also
     carries LangGraph's task IDs, so it tells repeated or parallel delegations apart.
+
+    Args:
+        metadata: The call's run metadata; None reads the current run's configuration.
     """
-    metadata = ensure_config().get("metadata") or {}
+    if metadata is None:
+        metadata = ensure_config().get("metadata") or {}
     namespace = metadata.get("langgraph_checkpoint_ns")
     if not isinstance(namespace, str) or not namespace:
         return {}
