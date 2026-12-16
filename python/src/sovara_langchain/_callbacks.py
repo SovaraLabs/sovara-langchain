@@ -1,17 +1,20 @@
 """Record LangChain runs from callback events and send them to Sovara in the background.
 
 The handler only observes: it never changes a request, adds lessons or raises into the host.
-Callbacks collect each top-level run's model and tool calls in memory. When the run ends, it
-is queued, and one worker thread records it: a trace and a turn named by the run's metadata,
-its steps in the order they started, and delegated agents as subtraces. A full queue or an
-unavailable server drops runs; the host never waits for Sovara.
+Callbacks collect each top-level run's model and tool calls in memory; a run's model calls
+share the converted messages and tool specs they have in common, and a run stops collecting
+calls past a byte budget. When the run ends, it is queued, and a few sender threads record it:
+a trace and a turn named by the run's metadata, its steps in the order they started, and
+delegated agents as subtraces. Runs of one trace are sent one after another, in the order they
+ended. A full queue or an unavailable server drops runs; the host never waits for Sovara.
 """
 
 from __future__ import annotations
 
-import queue
+import json
 import threading
 import time
+from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -24,14 +27,17 @@ from langchain_core.outputs import LLMResult
 
 from sovara import (
     CancelledOutcome,
+    ConversationInput,
     ErrorInfo,
     ErrorOutcome,
     LlmCall,
+    Message,
     SovaraClient,
     SuccessOutcome,
     TextBlock,
     ToolCall,
     ToolCallBlock,
+    ToolSpec,
     record_step,
     set_turn_output,
 )
@@ -87,6 +93,19 @@ class _Run:
     turn_input: str | None
     steps: list[_Step] = field(default_factory=list)
     dropped: int = 0
+    # The run's final text, from the top-level run's output.
+    output: str | None = None
+    # Converted messages by the identity of the LangChain message, with the message and its
+    # content to check it is unchanged, and tool specs by their JSON, shared by model calls.
+    messages: dict[int, tuple[BaseMessage, Any, Message]] = field(default_factory=dict)
+    tools: dict[str, ToolSpec] = field(default_factory=dict)
+    # Approximate bytes of the calls and outcomes kept.
+    size: int = 0
+
+    @property
+    def key(self) -> tuple[str, str] | None:
+        """Return the trace this run continues, or None for a new trace."""
+        return None if self.trace_id is None else (self.project, self.trace_id)
 
 
 @dataclass
@@ -115,6 +134,47 @@ def _failure(exc: BaseException) -> ErrorOutcome | CancelledOutcome:
     return ErrorOutcome(error=ErrorInfo(type=name, message=str(exc) or None))
 
 
+def _size(value: Any, depth: int = 0) -> int:
+    """Return roughly how many bytes ``value`` holds: its text, keys and items."""
+    if isinstance(value, (str, bytes, bytearray)):
+        return len(value)
+    if depth > 32:
+        return 8
+    if isinstance(value, dict):
+        return sum(_size(k, depth + 1) + _size(v, depth + 1) for k, v in value.items()) + 8
+    if isinstance(value, (list, tuple)):
+        return sum(_size(item, depth + 1) for item in value) + 8
+    if isinstance(value, BaseMessage):
+        calls = getattr(value, "tool_calls", None) or ()
+        return _size(value.content, depth + 1) + _size(calls, depth + 1) + 64
+    return 8
+
+
+def _reply_text(message: Any) -> str | None:
+    """Return the text of a model reply that calls no tool."""
+    if not isinstance(message, AIMessage) or message.tool_calls:
+        return None
+    blocks = convert.message(message).content
+    return _text("".join(b.text for b in blocks if isinstance(b, TextBlock)))
+
+
+def _final_text(outputs: Any) -> str | None:
+    """Return a top-level run's final text: a string, a reply, or a graph state's answer."""
+    if isinstance(outputs, str):
+        return _text(outputs)
+    if isinstance(outputs, AIMessage):
+        return _reply_text(outputs)
+    if not isinstance(outputs, dict):
+        return None
+    messages = outputs.get("messages")
+    if isinstance(messages, (list, tuple)) and messages:
+        return _reply_text(messages[-1])
+    for key in ("output", "final_answer", "answer", "response", "result"):
+        if text := _text(outputs.get(key)):
+            return text
+    return None
+
+
 def _answer(step: _Step) -> str | None:
     """Return a model reply that ends the run: text with no tool call."""
     output = getattr(step.outcome, "output", None)
@@ -124,6 +184,66 @@ def _answer(step: _Step) -> str | None:
     if any(isinstance(block, ToolCallBlock) for block in message.content):
         return None
     return _text("".join(b.text for b in message.content if isinstance(b, TextBlock)))
+
+
+def _turn_output(
+    run: _Run, steps: Sequence[_Step], ids: dict[int, str]
+) -> tuple[str | None, str | None]:
+    """Return the turn's answer and the ID of the model step that gave it.
+
+    The answer is the last top-level model reply when it calls no tool. When every model call
+    ran in a subtrace, such as a workflow's agents, it is the run's final text, linked to a
+    subtrace reply with that text, or else the last model reply of any subtrace.
+    """
+    calls = [step for step in steps if isinstance(step.call, LlmCall)]
+    top = [step for step in calls if not step.path]
+    if top:
+        answer = _answer(top[-1])
+        return (answer, ids.get(top[-1].order)) if answer is not None else (None, None)
+    if run.output is not None:
+        source = next((s for s in reversed(calls) if _answer(s) == run.output), None)
+        return run.output, ids.get(source.order) if source is not None else None
+    if calls and (answer := _answer(calls[-1])) is not None:
+        return answer, ids.get(calls[-1].order)
+    return None, None
+
+
+def _shared_message(run: _Run, message: BaseMessage) -> Message:
+    """Convert a request message once per run while the LangChain message is unchanged."""
+    cached = run.messages.get(id(message))
+    if cached is not None and cached[0] is message and cached[1] is message.content:
+        return cached[2]
+    converted = convert.message(message)
+    run.messages[id(message)] = (message, message.content, converted)
+    run.size += _size(message)
+    return converted
+
+
+def _shared_tool(run: _Run, tool: Any) -> ToolSpec:
+    """Convert a tool once per run; tools with the same definition share one spec."""
+    key = json.dumps(tool, sort_keys=True, default=str) if isinstance(tool, dict) else None
+    if key is not None and (spec := run.tools.get(key)) is not None:
+        return spec
+    spec = convert.tool_spec(tool)
+    if key is None:
+        parameters = json.dumps(spec.parameters, sort_keys=True, default=str)
+        key = f"{spec.name}\0{spec.description}\0{parameters}"
+        if (shared := run.tools.get(key)) is not None:
+            return shared
+    run.tools[key] = spec
+    run.size += len(key)
+    return spec
+
+
+def _outcome_size(outcome: Any) -> int:
+    output = getattr(outcome, "output", None)
+    message = getattr(output, "message", None)
+    if isinstance(message, Message):
+        return sum(
+            _size(getattr(block, "text", None) or getattr(block, "arguments", None))
+            for block in message.content
+        )
+    return _size(output) + _size(getattr(getattr(outcome, "error", None), "message", None))
 
 
 class SovaraCallbackHandler(BaseCallbackHandler):
@@ -151,6 +271,8 @@ class SovaraCallbackHandler(BaseCallbackHandler):
         max_queued_runs: int = 100,
         max_open_runs: int = 1000,
         max_steps_per_run: int = 2000,
+        max_bytes_per_run: int = 16 * 1024 * 1024,
+        sender_threads: int = 4,
     ) -> None:
         """Configure the handler; nothing is sent until a run ends.
 
@@ -164,6 +286,11 @@ class SovaraCallbackHandler(BaseCallbackHandler):
             max_queued_runs: Finished runs waiting to be sent; more are dropped.
             max_open_runs: Top-level runs collected at once; more are not recorded.
             max_steps_per_run: Steps kept per run; later ones are dropped.
+            max_bytes_per_run: Approximate bytes of calls and results kept per run; calls
+                that start past it are dropped. Messages and tool specs that a run's model
+                calls share are counted once.
+            sender_threads: Threads that send finished runs; runs of one trace are sent by
+                one thread at a time, in the order they ended.
         """
         super().__init__()
         self._project = _text(project_name)
@@ -175,13 +302,24 @@ class SovaraCallbackHandler(BaseCallbackHandler):
         }
         self._max_open = max_open_runs
         self._max_steps = max_steps_per_run
+        self._max_bytes = max_bytes_per_run
         self._lock = threading.Lock()
         self._nodes: dict[UUID, _Node] = {}
         self._roots: dict[UUID, _Run | None] = {}
         self._order = 0
-        self._queue: queue.Queue[_Run] = queue.Queue(maxsize=max_queued_runs)
-        self._worker: threading.Thread | None = None
+        # Sending: runs waiting for a thread, and the traces being sent with the runs of
+        # theirs that wait for the thread sending them.
+        self._max_queued = max_queued_runs
+        self._max_senders = max(1, sender_threads)
+        self._sending = threading.Condition(threading.Lock())
+        self._ready: deque[_Run] = deque()
+        self._busy: dict[tuple[str, str], deque[_Run]] = {}
+        self._queued = 0  # Runs not yet being sent.
+        self._unsent = 0  # Runs queued or being sent.
+        self._idle = 0
+        self._senders: list[threading.Thread] = []
         self._clients: dict[str, SovaraClient] = {}
+        self._clients_lock = threading.Lock()
         self.dropped_runs = 0
         self.failed_runs = 0
 
@@ -201,8 +339,8 @@ class SovaraCallbackHandler(BaseCallbackHandler):
         self._guard("chain_start", self._start, run_id, parent_run_id, metadata, None)
 
     def on_chain_end(self, outputs: Any, *, run_id: UUID, **kwargs: Any) -> None:
-        """Queue a finished top-level run."""
-        self._guard("chain_end", self._end, run_id)
+        """Queue a finished top-level run with its final text."""
+        self._guard("chain_end", self._end, run_id, outputs)
 
     def on_chain_error(self, error: BaseException, *, run_id: UUID, **kwargs: Any) -> None:
         """Queue a failed top-level run; its calls are still recorded."""
@@ -221,11 +359,15 @@ class SovaraCallbackHandler(BaseCallbackHandler):
     ) -> None:
         """Keep the model request until its reply arrives."""
 
-        def call() -> LlmCall:
+        def call(run: _Run) -> LlmCall:
             meta = metadata or {}
             tools = (invocation_params or {}).get("tools") or ()
+            request = messages[0] if messages else ()
             return LlmCall(
-                input=convert.conversation(messages[0] if messages else (), tools),
+                input=ConversationInput(
+                    messages=tuple(_shared_message(run, message) for message in request),
+                    tools=tuple(_shared_tool(run, tool) for tool in tools),
+                ),
                 provider=_text(meta.get("ls_provider")),
                 model=_text(meta.get("ls_model_name")),
                 metadata=self._step_metadata(meta),
@@ -262,11 +404,13 @@ class SovaraCallbackHandler(BaseCallbackHandler):
     ) -> None:
         """Keep a tool call until its result arrives."""
 
-        def call() -> ToolCall:
+        def call(run: _Run) -> ToolCall:
             name = _text(kwargs.get("name")) or _text((serialized or {}).get("name")) or "tool"
+            arguments = json_value(inputs if inputs is not None else input_str)
+            run.size += _size(arguments)
             return ToolCall(
                 name=name,
-                arguments=json_value(inputs if inputs is not None else input_str),
+                arguments=arguments,
                 call_id=convert.call_id(kwargs.get("tool_call_id")),
                 metadata=self._step_metadata(metadata or {}),
             )
@@ -334,8 +478,11 @@ class SovaraCallbackHandler(BaseCallbackHandler):
             self._order += 1
             node = _Node(run=run, path=path, subtrace=subtrace, order=self._order)
             self._nodes[run_id] = node
+            if run is not None and call is not None and run.size > self._max_bytes:
+                run.dropped += 1
+                call = None
         if run is not None and call is not None:
-            node.call = call()
+            node.call = call(run)
             node.started = time.monotonic()
 
     def _finish(self, run_id: UUID, outcome: Any) -> None:
@@ -349,14 +496,16 @@ class SovaraCallbackHandler(BaseCallbackHandler):
                 outcome=outcome(),
                 latency=time.monotonic() - node.started,
             )
+            size = _outcome_size(step.outcome)
             with self._lock:
+                node.run.size += size
                 if len(node.run.steps) < self._max_steps:
                     node.run.steps.append(step)
                 else:
                     node.run.dropped += 1
         self._end(run_id)
 
-    def _end(self, run_id: UUID) -> None:
+    def _end(self, run_id: UUID, outputs: Any = None) -> None:
         with self._lock:
             node = self._nodes.pop(run_id, None)
             if run_id not in self._roots:
@@ -367,46 +516,94 @@ class SovaraCallbackHandler(BaseCallbackHandler):
             for key in [k for k, v in self._nodes.items() if v.run is root]:
                 del self._nodes[key]
         if run is not None and run.steps:
+            # Only the steps are sent; the shared conversions live on in them.
+            run.messages.clear()
+            run.tools.clear()
+            if outputs is not None:
+                run.output = _final_text(outputs)
             self._enqueue(run)
 
     # --- Sending -----------------------------------------------------------------------------
 
     def _enqueue(self, run: _Run) -> None:
-        try:
-            self._queue.put_nowait(run)
-        except queue.Full:
-            with self._lock:
+        with self._sending:
+            if self._queued >= self._max_queued:
                 self.dropped_runs += 1
+                full = True
+            else:
+                full = False
+                self._queued += 1
+                self._unsent += 1
+                self._ready.append(run)
+                self._senders = [thread for thread in self._senders if thread.is_alive()]
+                if len(self._ready) > self._idle and len(self._senders) < self._max_senders:
+                    thread = threading.Thread(
+                        target=self._drain,
+                        name=f"sovara-langchain-{len(self._senders) + 1}",
+                        daemon=True,
+                    )
+                    self._senders.append(thread)
+                    thread.start()
+                self._sending.notify()
+        if full:
             warn_once("langchain-callback-full", "[sovara] Recording queue full; dropping runs.")
-            return
-        with self._lock:
-            if self._worker is None or not self._worker.is_alive():
-                self._worker = threading.Thread(
-                    target=self._drain, name="sovara-langchain", daemon=True
-                )
-                self._worker.start()
+
+    def _next(self) -> _Run:
+        """Return the next run this thread sends; a run of a trace being sent waits for it."""
+        with self._sending:
+            while True:
+                while not self._ready:
+                    self._idle += 1
+                    self._sending.wait()
+                    self._idle -= 1
+                run = self._ready.popleft()
+                key = run.key
+                if key is not None and key in self._busy:
+                    self._busy[key].append(run)
+                    continue
+                if key is not None:
+                    self._busy[key] = deque()
+                self._queued -= 1
+                return run
+
+    def _done(self, run: _Run) -> _Run | None:
+        """Count a run as sent; return the next run of its trace, which this thread sends."""
+        with self._sending:
+            self._unsent -= 1
+            following = None
+            if (key := run.key) is not None:
+                waiting = self._busy[key]
+                if waiting:
+                    following = waiting.popleft()
+                    self._queued -= 1
+                else:
+                    del self._busy[key]
+            self._sending.notify_all()
+            return following
 
     def _drain(self) -> None:
         while True:
-            run = self._queue.get()
-            try:
-                with short_retries():
-                    self._send(run)
-            except Exception as exc:
-                with self._lock:
-                    self.failed_runs += 1
-                logger.warning(
-                    "[sovara] LangChain run not recorded error_type=%s", type(exc).__name__
-                )
-            finally:
-                self._queue.task_done()
+            run: _Run | None = self._next()
+            while run is not None:
+                try:
+                    with short_retries():
+                        self._send(run)
+                except Exception as exc:
+                    with self._sending:
+                        self.failed_runs += 1
+                    logger.warning(
+                        "[sovara] LangChain run not recorded error_type=%s", type(exc).__name__
+                    )
+                finally:
+                    run = self._done(run)
 
     def _client(self, project: str) -> SovaraClient:
-        client = self._clients.get(project)
-        if client is None:
-            client = SovaraClient(project_name=project, **self._client_options)
-            self._clients[project] = client
-        return client
+        with self._clients_lock:
+            client = self._clients.get(project)
+            if client is None:
+                client = SovaraClient(project_name=project, **self._client_options)
+                self._clients[project] = client
+            return client
 
     def _send(self, run: _Run) -> None:
         client = self._client(run.project)
@@ -414,11 +611,10 @@ class SovaraCallbackHandler(BaseCallbackHandler):
         with client.trace(run.name, trace_id=run.trace_id, capture_logs=False):
             with client.turn(turn_input=run.turn_input):
                 ids = self._replay(client, steps, 0)
-                top = [step for step in steps if not step.path]
-                last = next((s for s in reversed(top) if isinstance(s.call, LlmCall)), None)
-                answer = _answer(last) if last is not None else None
-                if answer is not None and ids.get(last.order):
-                    set_turn_output(answer, step=ids[last.order])
+                # Set in the turn: inside a subtrace there is no turn to answer.
+                answer, step_id = _turn_output(run, steps, ids)
+                if answer is not None:
+                    set_turn_output(answer, step=step_id)
         if run.dropped:
             logger.warning("[sovara] LangChain run truncated dropped_steps=%d", run.dropped)
 
@@ -446,7 +642,8 @@ class SovaraCallbackHandler(BaseCallbackHandler):
     def flush(self, timeout: float = 5.0) -> bool:
         """Wait up to ``timeout`` seconds for queued runs to be sent; True when all were."""
         deadline = time.monotonic() + timeout
-        while self._queue.unfinished_tasks and time.monotonic() < deadline:
-            time.sleep(0.02)
-        sent = not self._queue.unfinished_tasks
+        with self._sending:
+            while self._unsent and (left := deadline - time.monotonic()) > 0:
+                self._sending.wait(left)
+            sent = not self._unsent
         return flush_recordings(max(0.0, deadline - time.monotonic())) and sent

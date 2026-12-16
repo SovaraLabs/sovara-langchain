@@ -142,7 +142,8 @@ def message(message: BaseMessage) -> Message:
     return Message(role=_role(message), content=tuple(content))
 
 
-def _tool(tool: Any) -> ToolSpec:
+def tool_spec(tool: Any) -> ToolSpec:
+    """Convert one tool definition; one LangChain cannot convert keeps only its name."""
     try:
         function = convert_to_openai_tool(tool)["function"]
     except Exception:
@@ -163,7 +164,7 @@ def conversation(
     prefix = [system] if system is not None and system.content_blocks else []
     return ConversationInput(
         messages=tuple(message(item) for item in [*prefix, *messages]),
-        tools=tuple(_tool(tool) for tool in tools),
+        tools=tuple(tool_spec(tool) for tool in tools),
     )
 
 
