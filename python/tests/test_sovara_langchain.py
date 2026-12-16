@@ -60,3 +60,13 @@ def test_messages_convert_through_standard_content_blocks():
         ToolResultBlock(output="boom", call_id="call-1", is_error=True),
     )
     assert convert.conversation([], system=SystemMessage(content="")).messages == ()
+
+
+def test_outputs_carry_each_provider_stop_reason():
+    def stop(**metadata):
+        return convert.output(AIMessage(content="done", response_metadata=metadata)).stop_reason
+
+    assert stop(finish_reason="stop") == "stop"  # OpenAI, Gemini
+    assert stop(stop_reason="end_turn") == "end_turn"  # Anthropic
+    assert stop(stopReason="tool_use") == "tool_use"  # Bedrock Converse
+    assert stop() is None

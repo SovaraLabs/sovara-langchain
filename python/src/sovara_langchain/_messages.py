@@ -208,7 +208,10 @@ def output(
     if response is None:
         return ConversationOutput(message=Message(role="assistant", content=()))
     metadata = {**(generation_info or {}), **(response.response_metadata or {})}
-    stop = metadata.get("finish_reason") or metadata.get("stop_reason")
+    # Bedrock Converse keeps the provider's own key, stopReason.
+    stop = (
+        metadata.get("finish_reason") or metadata.get("stop_reason") or metadata.get("stopReason")
+    )
     return ConversationOutput(
         message=message(response),
         usage=_usage(response),

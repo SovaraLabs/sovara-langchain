@@ -16,6 +16,8 @@
   such a reply into a list that holds the answer as a bare string, and its standard content
   blocks dropped it, so the step had only the empty reasoning block and the turn no output.
   This applies to the middleware and the chat-model wrapper too.
+- Steps from `ChatBedrockConverse` record the model's stop reason, which LangChain keeps
+  under Bedrock's own key, `stopReason`.
 
 ## 0.3.0
 
