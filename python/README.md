@@ -58,7 +58,7 @@ agent.invoke(
     {
         "callbacks": [handler],
         "metadata": {
-            "sovara_project": "support",         # required, or SovaraCallbackHandler(project_name=...)
+            "sovara_project": "support",  # required, or SovaraCallbackHandler(project_name=...)
             "sovara_trace_id": conversation_id,  # each run is one turn of this trace
             "sovara_trace_name": "Support agent",
             "sovara_turn_input": question,
