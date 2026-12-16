@@ -1811,7 +1811,7 @@ dev = [
 requires-dist = [
     { name = "langchain", marker = "extra == 'agent'", specifier = ">=1.1,<2" },
     { name = "langchain-core", specifier = ">=1,<2" },
-    { name = "sovara", specifier = ">=0.13,<0.14" },
+    { name = "sovara", specifier = ">=0.13,<0.15" },
 ]
 provides-extras = ["agent"]
 
