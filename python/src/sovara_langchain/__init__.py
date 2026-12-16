@@ -1,6 +1,10 @@
 """Record LangChain and LangGraph model and tool calls, with lessons per model call.
 
-Use one of these per model, not both:
+``SovaraCallbackHandler`` records from LangChain's callback events only, without lessons. It
+sends from a background thread, so the application never waits for Sovara. Use it on its own,
+not with the options below.
+
+Otherwise use one of these per model, not both:
 
 - ``SovaraMiddleware`` for ``create_agent`` (needs ``langchain>=1.1``); it also records tool
   calls.
@@ -18,12 +22,20 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from sovara_langchain._callbacks import SovaraCallbackHandler
     from sovara_langchain._chat_model import SovaraChatModel, wrap_chat_model
     from sovara_langchain._middleware import SovaraMiddleware
 
-__all__ = ["SovaraChatModel", "SovaraMiddleware", "instrument_tools", "wrap_chat_model"]
+__all__ = [
+    "SovaraCallbackHandler",
+    "SovaraChatModel",
+    "SovaraMiddleware",
+    "instrument_tools",
+    "wrap_chat_model",
+]
 
 _MODULES = {
+    "SovaraCallbackHandler": "sovara_langchain._callbacks",
     "SovaraChatModel": "sovara_langchain._chat_model",
     "wrap_chat_model": "sovara_langchain._chat_model",
     "SovaraMiddleware": "sovara_langchain._middleware",

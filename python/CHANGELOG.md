@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- `SovaraCallbackHandler` records LangChain and LangGraph runs from callback events alone. It
+  never changes a request and adds no lessons. Runs are sent from a background thread after
+  they end, so the application never waits for Sovara; a full queue or an unavailable server
+  drops runs instead. Run metadata names the project, trace and turn input, and
+  `sovara_subtrace` on a nested run records a delegated agent as a subtrace.
+
 ## 0.2.0
 
 - Inside `client.turn()`, `SovaraMiddleware` records the agent's final answer (the text of

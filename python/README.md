@@ -40,7 +40,38 @@ with client.trace("support"), client.turn(turn_input=question):
 ```
 
 Use either the middleware or the wrapper for a model, and keep the middleware
-last. Calls outside a Sovara trace are not recorded; agents continue running if
+last.
+
+### Record from callbacks
+
+To record without changing any model request, pass `SovaraCallbackHandler` in a
+run's callbacks instead. It adds no lessons and sends each run from a background
+thread after the run ends, so your application never waits for Sovara. The run's
+metadata says where to record it:
+
+```python
+from sovara_langchain import SovaraCallbackHandler
+
+handler = SovaraCallbackHandler()  # one per process
+agent.invoke(
+    {"messages": [{"role": "user", "content": question}]},
+    {
+        "callbacks": [handler],
+        "metadata": {
+            "sovara_project": "support",         # required, or SovaraCallbackHandler(project_name=...)
+            "sovara_trace_id": conversation_id,  # each run is one turn of this trace
+            "sovara_trace_name": "Support agent",
+            "sovara_turn_input": question,
+            "sovara_user_id": user_id,
+        },
+    },
+)
+handler.flush()  # before the process exits
+```
+
+Set `"sovara_subtrace": "<name>"` in the metadata of a nested run, such as a
+delegated agent, to record it as a subtrace. Don't combine the handler with the
+middleware, the wrapper or `instrument_tools()`. Calls outside a Sovara trace are not recorded; agents continue running if
 Sovara is unavailable. Recorded model conversations do not support **Rerun**.
 
 [Enable knowledge injection](https://docs.sovara-labs.com/sovaradb/auto-injection)
