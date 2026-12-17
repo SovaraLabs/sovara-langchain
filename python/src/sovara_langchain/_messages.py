@@ -114,6 +114,12 @@ def _block(block: Any) -> ContentBlock | None:
 
 
 def _blocks(message: BaseMessage) -> list[ContentBlock]:
+    content = message.content
+    if isinstance(content, list) and any(isinstance(item, str) for item in content):
+        # A streamed Anthropic reply that thought holds its answer as a bare string beside
+        # the block dicts, and LangChain's Anthropic blocks drop bare strings.
+        texts = [{"type": "text", "text": i} if isinstance(i, str) else i for i in content]
+        message = message.model_copy(update={"content": texts})
     return [block for raw in message.content_blocks if (block := _block(raw)) is not None]
 
 
@@ -202,7 +208,10 @@ def output(
     if response is None:
         return ConversationOutput(message=Message(role="assistant", content=()))
     metadata = {**(generation_info or {}), **(response.response_metadata or {})}
-    stop = metadata.get("finish_reason") or metadata.get("stop_reason")
+    # Bedrock Converse keeps the provider's own key, stopReason.
+    stop = (
+        metadata.get("finish_reason") or metadata.get("stop_reason") or metadata.get("stopReason")
+    )
     return ConversationOutput(
         message=message(response),
         usage=_usage(response),

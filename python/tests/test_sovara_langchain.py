@@ -37,6 +37,15 @@ def test_messages_convert_through_standard_content_blocks():
         TextBlock(text="Calling lookup."),
         ToolCallBlock(name="lookup", arguments={"topic": "ci"}, call_id=None),
     )
+    # Streaming merges a reply that thought into bare strings beside the thinking block.
+    streamed = AIMessage(
+        content=["", {"type": "thinking", "thinking": "", "index": 0}, "Rerun the job."],
+        response_metadata={"model_provider": "anthropic"},
+    )
+    assert convert.message(streamed).content == (
+        ReasoningBlock(text=""),
+        TextBlock(text="Rerun the job."),
+    )
     image = HumanMessage(
         content=[
             {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
@@ -51,3 +60,13 @@ def test_messages_convert_through_standard_content_blocks():
         ToolResultBlock(output="boom", call_id="call-1", is_error=True),
     )
     assert convert.conversation([], system=SystemMessage(content="")).messages == ()
+
+
+def test_outputs_carry_each_provider_stop_reason():
+    def stop(**metadata):
+        return convert.output(AIMessage(content="done", response_metadata=metadata)).stop_reason
+
+    assert stop(finish_reason="stop") == "stop"  # OpenAI, Gemini
+    assert stop(stop_reason="end_turn") == "end_turn"  # Anthropic
+    assert stop(stopReason="tool_use") == "tool_use"  # Bedrock Converse
+    assert stop() is None
