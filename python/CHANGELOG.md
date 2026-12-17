@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
 - `SovaraCallbackHandler` records a turn's output when every model call runs in a subtrace,
   as in a workflow whose agents are subtraces: the run's final reply (from its output, such
