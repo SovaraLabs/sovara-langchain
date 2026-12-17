@@ -1,0 +1,61 @@
+name: Post-merge review
+
+# Compensating control for changes merged to main without an independent
+# approval. Process and reviewer list: .github/POST_MERGE_REVIEW.md.
+on:
+  push:
+    branches: [main]
+  issue_comment:
+    types: [created]
+  issues:
+    types: [closed, unlabeled]
+  schedule:
+    - cron: '40 6 * * *'
+  workflow_dispatch:
+    inputs:
+      since:
+        description: 'Backfill PRs merged on or after this date (YYYY-MM-DD)'
+        required: true
+      until:
+        description: 'Backfill PRs merged on or before this date (YYYY-MM-DD)'
+        required: true
+      dry_run:
+        description: 'Only log what would change'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+# Runs that open issues are serialized; comment and close handlers run independently.
+concurrency:
+  group: >-
+    ${{ (github.event_name == 'issue_comment' || github.event_name == 'issues')
+    && format('post-merge-review-{0}', github.run_id) || 'post-merge-review' }}
+  cancel-in-progress: false
+
+jobs:
+  post-merge-review:
+    # Comment and issue events only matter on issues this workflow opened.
+    if: >-
+      (github.event_name != 'issue_comment' && github.event_name != 'issues') ||
+      github.event.issue.user.login == 'github-actions[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Open or close post-merge review issues
+        uses: actions/github-script@v8
+        env:
+          # Maintainers who take turns doing post-merge reviews. The PR author is never assigned.
+          POST_MERGE_REVIEWERS: ferdiko,tariktrokic,litvinovich-alexander,jubueche
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        with:
+          script: |
+            const run = require('./.github/scripts/post-merge-review.cjs');
+            await run({ github, context, core });
