@@ -1071,7 +1071,7 @@ requires-dist = [
 
 [[package]]
 name = "sovara-langchain"
-version = "0.3.0"
+version = "0.3.1"
 source = { editable = "../../python" }
 dependencies = [
     { name = "langchain-core" },
