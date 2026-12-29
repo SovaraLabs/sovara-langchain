@@ -1,6 +1,7 @@
 """The LangChain middleware and chat-model wrapper against a real Sovara exec server."""
 
 import asyncio
+import inspect
 import json
 from typing import Any
 
@@ -224,7 +225,11 @@ def _openai(bodies: list[dict], model: str = "gpt-5.4") -> ChatOpenAI:
         )
 
     http = httpx.Client(transport=httpx.MockTransport(provider))
-    patch_httpx_send(http)
+    # The SDK's patch takes the HTTP library too since 0.14.3.
+    if len(inspect.signature(patch_httpx_send).parameters) == 1:
+        patch_httpx_send(http)
+    else:
+        patch_httpx_send(http, httpx)
     return ChatOpenAI(
         model=model,
         api_key=SecretStr("test-key"),

@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sovara-langchain"
-version = "0.3.1"
+version = "0.3.2"
 description = "Bring your team's domain knowledge to LangChain and LangGraph agents with Sovara."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
 dependencies = [
-    "sovara>=0.13,<0.15",
+    "sovara>=0.13,<0.16",
     "langchain-core>=1,<2",
 ]
 

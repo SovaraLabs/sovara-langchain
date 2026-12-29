@@ -1764,7 +1764,7 @@ wheels = [
 
 [[package]]
 name = "sovara"
-version = "0.13.0"
+version = "0.15.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "filelock", version = "4.1.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -1775,12 +1775,12 @@ dependencies = [
     { name = "pydantic" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/39/04/fcfdd919520d7ca6f1323877b4be2abd621beda266a1756dc0187de5514d/sovara-0.13.0-py3-none-any.whl", hash = "sha256:78f8f7f5ea781ab8679493dc12abe0e12d3fb3efe4b0e2e9ef779b27db5ce75b", size = 143919, upload-time = "2026-12-07T10:48:43.023Z" },
+    { url = "https://files.pythonhosted.org/packages/9d/82/7366e3e55c2d198e64fa09e1cb937054fa6ce7021899c890511fa5367711/sovara-0.15.0-py3-none-any.whl", hash = "sha256:e80ad7fbb1b9325d324941df50175930a3550e64eeb5ba86046ec869f3e4e30b", size = 157109, upload-time = "2026-12-28T22:41:15.986Z" },
 ]
 
 [[package]]
 name = "sovara-langchain"
-version = "0.3.1"
+version = "0.3.2"
 source = { editable = "." }
 dependencies = [
     { name = "langchain-core", version = "1.7.7", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -1811,7 +1811,7 @@ dev = [
 requires-dist = [
     { name = "langchain", marker = "extra == 'agent'", specifier = ">=1.1,<2" },
     { name = "langchain-core", specifier = ">=1,<2" },
-    { name = "sovara", specifier = ">=0.13,<0.15" },
+    { name = "sovara", specifier = ">=0.13,<0.16" },
 ]
 provides-extras = ["agent"]
 

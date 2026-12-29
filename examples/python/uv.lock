@@ -1071,7 +1071,7 @@ requires-dist = [
 
 [[package]]
 name = "sovara-langchain"
-version = "0.3.1"
+version = "0.3.2"
 source = { editable = "../../python" }
 dependencies = [
     { name = "langchain-core" },
@@ -1082,7 +1082,7 @@ dependencies = [
 requires-dist = [
     { name = "langchain", marker = "extra == 'agent'", specifier = ">=1.1,<2" },
     { name = "langchain-core", specifier = ">=1,<2" },
-    { name = "sovara", specifier = ">=0.13,<0.15" },
+    { name = "sovara", specifier = ">=0.13,<0.16" },
 ]
 provides-extras = ["agent"]
 

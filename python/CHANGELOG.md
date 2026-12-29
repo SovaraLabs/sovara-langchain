@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.2
+
+- Supports `sovara` 0.15.
+
 ## 0.3.1
 
 - `SovaraCallbackHandler` records a turn's output when every model call runs in a subtrace,
