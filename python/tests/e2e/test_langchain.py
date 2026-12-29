@@ -224,7 +224,7 @@ def _openai(bodies: list[dict], model: str = "gpt-5.4") -> ChatOpenAI:
         )
 
     http = httpx.Client(transport=httpx.MockTransport(provider))
-    patch_httpx_send(http)
+    patch_httpx_send(http, httpx)
     return ChatOpenAI(
         model=model,
         api_key=SecretStr("test-key"),

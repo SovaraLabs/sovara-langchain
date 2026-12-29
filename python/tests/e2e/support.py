@@ -26,7 +26,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import Field
 
-from sovara import SovaraClient, get_trace_id
+from sovara import SovaraClient, export_recording, get_trace_id
 
 LESSON_BLOCK = "<lessons>Prefer small diffs.</lessons>"
 QUESTION = "Why does CI fail?"
@@ -52,6 +52,7 @@ class Backend:
 
     def enable_lessons(self) -> None:
         """Turn on lessons for the current trace."""
+        export_recording()  # Opens the trace, which otherwise waits for its first request.
         response = httpx.post(f"{self.url}/e2e/recordings/{get_trace_id()}/lessons")
         response.raise_for_status()
 
